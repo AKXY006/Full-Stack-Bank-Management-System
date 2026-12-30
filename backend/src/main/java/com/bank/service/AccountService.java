@@ -1,342 +1,232 @@
 package com.bank.service;
 
 import java.math.BigDecimal;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.EnumMap;
 import java.util.List;
-import java.util.Optional;
-
+import java.util.Locale;
+import java.util.Map;
 
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import com.bank.config.BankingProperties;
+import com.bank.dto.AccountDtos;
+import com.bank.dto.PageResponse;
 import com.bank.entity.Account;
+import com.bank.entity.AccountStatus;
 import com.bank.entity.AccountType;
+import com.bank.entity.AppUser;
 import com.bank.entity.Bank;
-import com.bank.exception.AccountNotFoundException;
-import com.bank.exception.AccountNumberAlreadyExistException;
-import com.bank.exception.BankNotFoundException;
-import com.bank.exception.IdNotFoundException;
-import com.bank.exception.NoRecordAvailableException;
-import com.bank.exception.RuleValidationException;
+import com.bank.exception.BusinessRuleException;
+import com.bank.exception.MinimumBalanceException;
+import com.bank.exception.NotFoundException;
+import com.bank.mapper.AccountMapper;
 import com.bank.repository.AccountRepository;
+import com.bank.repository.AppUserRepository;
 import com.bank.repository.BankRepository;
-import com.bank.util.ResponseStructure;
+import com.bank.security.UserPrincipal;
+import com.bank.util.MoneyUtils;
 
-import jakarta.transaction.Transactional;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
-
+@Slf4j
 @Service
-public class AccountService{
-	
-	private final AccountRepository accountRepository;
-	private final BankRepository bankRepository;
+@RequiredArgsConstructor
+public class AccountService {
 
-	public AccountService(AccountRepository accountRepository, BankRepository bankRepository) {
-		this.accountRepository = accountRepository;
-		this.bankRepository = bankRepository;
-	}
-	
-	   //1) create account
-	    public ResponseEntity<ResponseStructure<Account>>  saveAccount(Account account , Integer bankId){
-	    
-		Optional<Bank> optionalBank = bankRepository.findById(bankId);
-		
-		if(optionalBank.isEmpty()) {
-			throw new BankNotFoundException("Bank does not exist");
-		}
-		
-		Optional<Account> optionalAccount = accountRepository.findByAccountNumber(account.getAccountNumber() );
-		if(optionalAccount.isPresent()) {
-			throw new AccountNumberAlreadyExistException("Account number already exists");
-		}
-		
-		if (account.getBalance() == null || account.getAccountType() == null) {
-		    throw new RuleValidationException("Account type and balance are required");
-		}
+    private static final long ACCOUNT_NUMBER_OFFSET = 100_000_000_000L;
+    private static final long ACCOUNT_NUMBER_RANGE = 900_000_000_000L;
 
-		if (account.getAccountType() == AccountType.SAVING
-				&& account.getBalance().compareTo(BigDecimal.valueOf(1000)) < 0) {
-		    throw new RuleValidationException("Minimum balance for Savings Account is 1000");
-		}
+    private final AccountRepository accountRepository;
+    private final BankRepository bankRepository;
+    private final AppUserRepository userRepository;
+    private final TransactionService transactionService;
+    private final BankingProperties bankingProperties;
+    private final SecureRandom secureRandom = new SecureRandom();
 
-		if (account.getAccountType() == AccountType.CURRENT
-				&& account.getBalance().compareTo(BigDecimal.valueOf(5000)) < 0) {
-		    throw new RuleValidationException("Minimum balance for Current Account is 5000");
-		}
+    @Transactional
+    public AccountDtos.AccountResponse openAccount(
+            UserPrincipal principal,
+            Integer bankId,
+            AccountDtos.OpenAccountRequest request
+    ) {
+        Bank bank = bankRepository.findById(bankId)
+                .orElseThrow(() -> new NotFoundException("Bank", bankId));
+        if (!bank.isActive()) {
+            throw new BusinessRuleException("BANK_INACTIVE", "This bank branch is not accepting new accounts");
+        }
 
-		if (account.getAccountType() == AccountType.FIXED_DEPOSIT
-				&& account.getBalance().compareTo(BigDecimal.valueOf(10000)) < 0) {
-		    throw new RuleValidationException("Minimum balance for Fixed Deposit Account is 10000");
-		}
-		
-		account.setBank(optionalBank.get());
-		 
-		Account savedAccount = accountRepository.save(account);
-		
-		ResponseStructure<Account> responseStructure = new ResponseStructure<>();
-		responseStructure.setStatusCode(HttpStatus.CREATED.value());
-		responseStructure.setMessage("Account Created successful");
-		responseStructure.setData(savedAccount);
-		
-		return new ResponseEntity<>(responseStructure,HttpStatus.CREATED);
-	}
-	
-	
-	//2)get all accounts
-	public ResponseEntity<ResponseStructure<List<Account>>>  findAllAccounts(){
-		List<Account> optional = accountRepository.findAll();
-		
-		if(optional.isEmpty()) {
-			throw new AccountNotFoundException("Account Not Found");
-	}
-		
-		ResponseStructure<List<Account>> responseStructure = new ResponseStructure<>();
-	    responseStructure.setStatusCode(HttpStatus.OK.value());
-	    responseStructure.setMessage("All Accounts Found Successfully");
-	    responseStructure.setData(optional);
+        AccountType accountType = parseAccountType(request.accountType());
+        BigDecimal initialDeposit = MoneyUtils.normalize(request.initialDeposit());
+        if (initialDeposit.compareTo(accountType.minimumBalance()) < 0) {
+            throw new MinimumBalanceException(
+                    "Minimum opening deposit for " + accountType.name() + " is "
+                            + accountType.minimumBalance().setScale(2).toPlainString()
+            );
+        }
 
-	    return new ResponseEntity<>(responseStructure, HttpStatus.OK);
-	}
-	
-	
-	       //3)find by id
-	       public ResponseEntity<ResponseStructure<Account>> findById(Integer accountId){
-		   Optional<Account> optional = accountRepository.findById(accountId);
-		
-		   if(optional.isEmpty()) {
-			throw new IdNotFoundException("Id Not Found");
-		   }
-		
-		    ResponseStructure<Account> responseStructure = new ResponseStructure<>();
-		    responseStructure.setStatusCode(HttpStatus.OK.value());
-		    responseStructure.setMessage("Accounts Found Successfully");
-		    responseStructure.setData(optional.get());
+        AppUser owner = userRepository.findById(principal.id())
+                .orElseThrow(() -> new NotFoundException("User", principal.id()));
 
-		    return new ResponseEntity<>(responseStructure, HttpStatus.OK);
-		   }
-	
-	        //4) delete by id
-	        public ResponseEntity<ResponseStructure<Account>> deleteById(Integer accountId){
-		    Optional<Account> optional = accountRepository.findById(accountId);
-		
-		    if(optional.isEmpty()) {
-			throw new IdNotFoundException("Id Not Found");
-		    }
-		    
-		    accountRepository.deleteById(accountId);		
-		    ResponseStructure<Account> responseStructure = new ResponseStructure<>();
-		    responseStructure.setStatusCode(HttpStatus.OK.value());
-		    responseStructure.setMessage("Accounts deleted Successfully");
-		    responseStructure.setData(optional.get());
+        Account account = new Account();
+        account.setAccountNumber(generateAccountNumber());
+        account.setAccountHolderName(owner.getFullName());
+        account.setAccountType(accountType);
+        account.setStatus(AccountStatus.ACTIVE);
+        account.setBalance(initialDeposit);
+        account.setCurrency(bankingProperties.currency());
+        account.setInterestRate(accountType.interestRate());
+        account.setBank(bank);
+        account.setOwner(owner);
 
-		    return new ResponseEntity<>(responseStructure, HttpStatus.OK);
-	       }
-	
-	    
-	        //5)deposite Amount
-	        public ResponseEntity<ResponseStructure<Account>> depositAmount(Long accountNumber, BigDecimal depositBalance){
-	    	 
-			if (depositBalance == null || depositBalance.compareTo(BigDecimal.ZERO) <= 0) {
-	    		 throw new RuleValidationException("Deposit amount must be greater than 0");
-	    	 }
-	    	 
-	    	 Optional<Account> optional = accountRepository.findByAccountNumber(accountNumber);
-	    	 
-	    	 if(optional.isEmpty()) {
-	    		 throw new AccountNotFoundException("Invalid account number");
-	    	 }
-	    	 
-	    	 Account account = optional.get();
-			account.setBalance(account.getBalance().add(depositBalance));
-	    	 Account savedAccount = accountRepository.save(account);
-	    	 
-	    	 ResponseStructure<Account> responseStructure = new ResponseStructure<>();
-	    	 responseStructure.setStatusCode(HttpStatus.OK.value());
-	    	 responseStructure.setMessage("Amount deposited successfully");
-	    	 responseStructure.setData(savedAccount);
-	    	 
-	    	 return new ResponseEntity<>(responseStructure,HttpStatus.OK);	 
-	        }
-	     
-	        //6) Withdraw Amount
-	        public ResponseEntity<ResponseStructure<Account>> withdrawAmount(Long accountNumber, BigDecimal withdrawalAmount) {
+        Account saved = accountRepository.save(account);
+        transactionService.recordOpening(saved);
 
-	         if (withdrawalAmount == null || withdrawalAmount.compareTo(BigDecimal.ZERO) <= 0) {
-	             throw new RuleValidationException("Withdrawal amount must be greater than 0");
-	         }
+        log.info("Opened {} account {} for {}", accountType, saved.getAccountNumber(), owner.getEmail());
+        return AccountMapper.toResponse(saved);
+    }
 
-	         Optional<Account> optional = accountRepository.findByAccountNumber(accountNumber);
-	         if (optional.isEmpty()) {
-	             throw new AccountNotFoundException("Invalid account number");
-	         }
+    @Transactional(readOnly = true)
+    public List<AccountDtos.AccountResponse> listAccounts(UserPrincipal principal) {
+        return accountRepository.findByOwnerIdOrderByCreatedAtDesc(principal.id()).stream()
+                .map(AccountMapper::toResponse)
+                .toList();
+    }
 
-	         Account account = optional.get();
+    @Transactional(readOnly = true)
+    public PageResponse<AccountDtos.AccountResponse> listAccounts(UserPrincipal principal, Pageable pageable) {
+        Page<Account> page = accountRepository.findByOwnerId(principal.id(), pageable);
+        return PageResponse.from(page, AccountMapper::toResponse);
+    }
 
-	         if (withdrawalAmount.compareTo(account.getBalance()) > 0) {
-	             throw new RuleValidationException("Insufficient Balance");
-	         }
+    @Transactional(readOnly = true)
+    public AccountDtos.AccountResponse getAccount(UserPrincipal principal, Integer accountId) {
+        return AccountMapper.toResponse(requireOwnedAccount(accountId, principal.id()));
+    }
 
-	         BigDecimal remainingBalance = account.getBalance().subtract(withdrawalAmount);
+    @Transactional(readOnly = true)
+    public AccountDtos.AccountResponse getAccountByNumber(UserPrincipal principal, Long accountNumber) {
+        Account account = accountRepository.findByAccountNumberAndOwnerId(accountNumber, principal.id())
+                .orElseThrow(() -> new NotFoundException("Account number " + accountNumber + " was not found"));
+        return AccountMapper.toResponse(account);
+    }
 
-	         if (account.getAccountType() == AccountType.SAVING
-					&& remainingBalance.compareTo(BigDecimal.valueOf(1000)) < 0) {
-	             throw new RuleValidationException("Minimum balance for Savings Account is 1000");
-	         }
+    @Transactional(readOnly = true)
+    public AccountDtos.RecipientLookupResponse lookupRecipient(Long accountNumber) {
+        if (accountNumber == null || accountNumber <= 0) {
+            throw new BusinessRuleException("INVALID_ACCOUNT_NUMBER", "Account number must be a positive number");
+        }
+        Account account = accountRepository.findByAccountNumber(accountNumber)
+                .orElseThrow(() -> new NotFoundException(
+                        "No Bankly account exists with number " + accountNumber
+                ));
+        Bank bank = account.getBank();
+        return new AccountDtos.RecipientLookupResponse(
+                account.getAccountNumber(),
+                account.getAccountHolderName(),
+                account.getAccountType(),
+                account.getStatus(),
+                bank == null ? null : bank.getBankName(),
+                bank == null ? null : bank.getBranchName(),
+                bank == null ? null : bank.getIfscCode()
+        );
+    }
 
-	         if (account.getAccountType() == AccountType.CURRENT
-					&& remainingBalance.compareTo(BigDecimal.valueOf(5000)) < 0) {
-	             throw new RuleValidationException("Minimum balance for Current Account is 5000");
-	         }
+    @Transactional(readOnly = true)
+    public AccountDtos.AccountSummaryResponse summary(UserPrincipal principal) {
+        List<Account> accounts = accountRepository.findByOwnerIdOrderByCreatedAtDesc(principal.id());
+        Map<AccountType, Long> byType = new EnumMap<>(AccountType.class);
+        for (Account account : accounts) {
+            if (account.getStatus() != AccountStatus.CLOSED) {
+                byType.merge(account.getAccountType(), 1L, Long::sum);
+            }
+        }
+        long activeAccounts = accounts.stream().filter(account -> account.getStatus() == AccountStatus.ACTIVE).count();
+        BigDecimal total = accountRepository.totalBalanceByOwnerId(principal.id(), AccountStatus.CLOSED);
+        return new AccountDtos.AccountSummaryResponse(total, accounts.size(), activeAccounts, byType);
+    }
 
-	         if (account.getAccountType() == AccountType.FIXED_DEPOSIT
-					&& remainingBalance.compareTo(BigDecimal.valueOf(10000)) < 0) {
-	             throw new RuleValidationException("Minimum balance for Fixed Deposit Account is 10000");
-	         }
+    @Transactional
+    public AccountDtos.AccountResponse closeAccount(UserPrincipal principal, Integer accountId) {
+        Account account = requireOwnedAccount(accountId, principal.id());
+        if (account.getStatus() == AccountStatus.CLOSED) {
+            throw new BusinessRuleException("ACCOUNT_ALREADY_CLOSED", "This account is already closed");
+        }
+        transactionService.settleAndClose(account, principal.email());
+        account.setStatus(AccountStatus.CLOSED);
+        account.setClosedAt(Instant.now());
+        Account saved = accountRepository.save(account);
+        log.info("Closed account {} for {}", account.getAccountNumber(), principal.email());
+        return AccountMapper.toResponse(saved);
+    }
 
-	         account.setBalance(remainingBalance);
-	         Account savedAccount = accountRepository.save(account);
+    @Transactional
+    public AccountDtos.AccountResponse updateStatus(Integer accountId, AccountStatus status) {
+        Account account = accountRepository.findById(accountId)
+                .orElseThrow(() -> new NotFoundException("Account", accountId));
 
-	         ResponseStructure<Account> responseStructure = new ResponseStructure<>();
-	         responseStructure.setStatusCode(HttpStatus.OK.value());
-	         responseStructure.setMessage("Amount withdrawn successfully");
-	         responseStructure.setData(savedAccount);
+        if (account.getStatus() == AccountStatus.CLOSED) {
+            throw new BusinessRuleException("ACCOUNT_CLOSED", "A closed account cannot be updated");
+        }
+        if (status == AccountStatus.CLOSED && account.getBalance().compareTo(BigDecimal.ZERO) > 0) {
+            throw new BusinessRuleException(
+                    "ACCOUNT_BALANCE_NOT_ZERO",
+                    "The account balance must be zero before it can be closed"
+            );
+        }
 
-	         return new ResponseEntity<>(responseStructure, HttpStatus.OK);
-	     }
-	    
-	     
-	            //7)transfer amount 
-	            @Transactional
-	            public ResponseEntity<ResponseStructure<Account>> transferBalance(Long senderAccountNumber,Long receiverAccountNumber,BigDecimal transferBalance) {
+        account.setStatus(status);
+        account.setClosedAt(status == AccountStatus.CLOSED ? Instant.now() : null);
+        return AccountMapper.toResponse(accountRepository.save(account));
+    }
 
-	            Optional<Account> senderAccount = accountRepository.findByAccountNumber(senderAccountNumber);
-	            if (senderAccount.isEmpty()) {
-	                throw new AccountNotFoundException("Sender account number does not exist");
-	            }
+    @Transactional(readOnly = true)
+    public PageResponse<AccountDtos.AccountResponse> adminListAccounts(
+            AccountStatus status,
+            AccountType accountType,
+            Pageable pageable
+    ) {
+        Page<Account> page;
+        if (status != null && accountType != null) {
+            page = accountRepository.findByStatusAndAccountType(status, accountType, pageable);
+        } else if (status != null) {
+            page = accountRepository.findByStatus(status, pageable);
+        } else if (accountType != null) {
+            page = accountRepository.findByAccountType(accountType, pageable);
+        } else {
+            page = accountRepository.findAll(pageable);
+        }
+        return PageResponse.from(page, AccountMapper::toResponse);
+    }
 
-	            Optional<Account> receiverAccount = accountRepository.findByAccountNumber(receiverAccountNumber);
-	            if (receiverAccount.isEmpty()) {
-	                throw new AccountNotFoundException("Receiver account number does not exist");
-	            }
+    private Account requireOwnedAccount(Integer accountId, Long ownerId) {
+        return accountRepository.findByAccountIdAndOwnerId(accountId, ownerId)
+                .orElseThrow(() -> new NotFoundException("Account", accountId));
+    }
 
-	            if (transferBalance == null || transferBalance.compareTo(BigDecimal.ZERO) <= 0) {
-	                throw new RuleValidationException("Transfer amount must be greater than 0");
-	            }
+    private AccountType parseAccountType(String value) {
+        try {
+            return AccountType.valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException exception) {
+            throw new BusinessRuleException(
+                    "INVALID_ACCOUNT_TYPE",
+                    "Account type must be SAVING, CURRENT or FIXED_DEPOSIT"
+            );
+        }
+    }
 
-	            Account sAccount = senderAccount.get();
-	            Account rAccount = receiverAccount.get();
-
-	            if (transferBalance.compareTo(sAccount.getBalance()) > 0) {
-	                throw new RuleValidationException("Insufficient balance");
-	            }
-
-	            BigDecimal remainingBalance = sAccount.getBalance().subtract(transferBalance);
-
-	            if (sAccount.getAccountType() == AccountType.SAVING
-						&& remainingBalance.compareTo(BigDecimal.valueOf(1000)) < 0) {
-	                throw new RuleValidationException("Minimum balance for Savings Account is 1000");
-	            }
-
-	            if (sAccount.getAccountType() == AccountType.CURRENT
-						&& remainingBalance.compareTo(BigDecimal.valueOf(5000)) < 0) {
-	                throw new RuleValidationException("Minimum balance for Current Account is 5000");
-	            }
-
-	            if (sAccount.getAccountType() == AccountType.FIXED_DEPOSIT
-						&& remainingBalance.compareTo(BigDecimal.valueOf(10000)) < 0) {
-	                throw new RuleValidationException("Minimum balance for Fixed Deposit Account is 10000");
-	            }
-
-	            sAccount.setBalance(remainingBalance);
-	            Account savedAccount = accountRepository.save(sAccount);
-
-	            rAccount.setBalance(rAccount.getBalance().add(transferBalance));
-	            accountRepository.save(rAccount);
-
-	            ResponseStructure<Account> responseStructure = new ResponseStructure<>();
-	            responseStructure.setStatusCode(HttpStatus.OK.value());
-	            responseStructure.setMessage("Transfer Successful");
-	            responseStructure.setData(savedAccount);
-
-	            return new ResponseEntity<>(responseStructure, HttpStatus.OK);
-	            }
-
-	         //8) get by bank id
-	         public ResponseEntity<ResponseStructure<List<Account>>> findByBankId(Integer bankId){
-		     Optional<Bank> optional = bankRepository.findById(bankId);
-		
-		     if(optional.isEmpty()) {
-		     throw new IdNotFoundException("Id Not Found");
-		     }
-		
-		     List<Account> accounts = optional.get().getAccounts();
-
-		     if (accounts.isEmpty()) {
-		         throw new AccountNotFoundException("No Accounts Found");
-		     }
-		
-		     ResponseStructure<List<Account>> responseStructure = new ResponseStructure<>();
-		     responseStructure.setStatusCode(HttpStatus.OK.value());
-		     responseStructure.setMessage("Accounts found Successfully");
-		     responseStructure.setData(accounts);
-
-		     return new ResponseEntity<>(responseStructure, HttpStatus.OK);
-	         }
-	     
-	   
-	           //9)get by account type
-	           public ResponseEntity<ResponseStructure<List<Account>>> findByAccountType(AccountType accountType) {
-	           List<Account> accounts = accountRepository.findByAccountType(accountType);
-
-		       if (accounts.isEmpty()) {
-			   throw new AccountNotFoundException("Account Type Not Found");
-		       }
-		 
-		       ResponseStructure<List<Account>> responseStructure = new ResponseStructure<>();
-		       responseStructure.setStatusCode(HttpStatus.OK.value());
-		       responseStructure.setMessage("Accounts Found Successfully");
-		       responseStructure.setData(accounts);
-		    
-		       return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-	           }
-	
-	          //10) get by account balance > value
-	          public ResponseEntity<ResponseStructure<List<Account>>>  findByAccountBalanceGreaterThan(BigDecimal balance){
-		
-		      List<Account> accounts = accountRepository.findByBalanceGreaterThan(balance);
-		
-		      if(accounts.isEmpty()) {
-			      throw new NoRecordAvailableException("No accounts found");
-		      }
-		
-		      ResponseStructure<List<Account>> responseStructure = new ResponseStructure<>();
-		      responseStructure.setStatusCode(HttpStatus.OK.value());
-		      responseStructure.setMessage("Accounts found successful");
-		      responseStructure.setData(accounts);
-		
-		      return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-	          }
-	
-	          //11) Get By Pagination And Sorting
-	          public ResponseEntity<ResponseStructure<Page<Account>>> findByPaginationAndSorting(int pn,int ps,String field) {
-
-	          Pageable pageable = PageRequest.of(pn, ps, Sort.by(field));
-
-	          Page<Account> page = accountRepository.findAll(pageable);
-
-	          if (page.isEmpty()) {
-	              throw new NoRecordAvailableException("No Accounts Found");
-	          }
-
-	          ResponseStructure<Page<Account>> responseStructure = new ResponseStructure<>();
-	          responseStructure.setStatusCode(HttpStatus.OK.value());
-	          responseStructure.setMessage("Accounts Found Successfully");
-	          responseStructure.setData(page);
-
-	          return new ResponseEntity<>(responseStructure, HttpStatus.OK);
-	          }
+    private Long generateAccountNumber() {
+        for (int attempt = 0; attempt < 20; attempt++) {
+            long accountNumber = ACCOUNT_NUMBER_OFFSET + secureRandom.nextLong(ACCOUNT_NUMBER_RANGE);
+            if (!accountRepository.existsByAccountNumber(accountNumber)) {
+                return accountNumber;
+            }
+        }
+        throw new BusinessRuleException("ACCOUNT_NUMBER_GENERATION_FAILED", "Could not generate a unique account number");
+    }
 }

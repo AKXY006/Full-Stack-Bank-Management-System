@@ -1,143 +1,82 @@
 package com.bank.service;
 
-
 import java.util.List;
-import java.util.Optional;
 
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import com.bank.dto.BankDtos;
 import com.bank.entity.Address;
 import com.bank.entity.Bank;
-import com.bank.exception.CityNotFoundException;
-import com.bank.exception.IdNotFoundException;
-import com.bank.exception.NoRecordAvailableException;
+import com.bank.exception.NotFoundException;
+import com.bank.mapper.BankMapper;
 import com.bank.repository.AddressRepository;
 import com.bank.repository.BankRepository;
-import com.bank.util.ResponseStructure;
 
+import lombok.RequiredArgsConstructor;
 
 @Service
-public class AddressService{
-	
-	private final AddressRepository addressRepository;
-	private final BankRepository bankRepository;
+@RequiredArgsConstructor
+public class AddressService {
 
-	public AddressService(AddressRepository addressRepository, BankRepository bankRepository) {
-		this.addressRepository = addressRepository;
-		this.bankRepository = bankRepository;
-	}
-	
-	public ResponseEntity<ResponseStructure<Address>> findById(Integer id){
-		
-	Optional<Address> optional = addressRepository.findById(id);
-	
-	if(optional.isEmpty()) {
-		throw new IdNotFoundException("Id Not Found");
-	}
-	
-	ResponseStructure<Address> responseStructure = new ResponseStructure<Address>();
-	responseStructure.setStatusCode(HttpStatus.OK.value());
-	responseStructure.setMessage("Address Found Successfully");
-	responseStructure.setData(optional.get());
-	
-	return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-	
-	}
-	
-	public ResponseEntity<ResponseStructure<Address>> updatedAddress(Integer id , Address address){
-		
-		Optional<Address> optional = addressRepository.findById(id);
-		
-		if(optional.isEmpty()) {
-			throw new IdNotFoundException("Id Not Found");
-		}
-		
-		Address newAddress = optional.get();
-		newAddress.setCity(address.getCity());
-		newAddress.setPincode(address.getPincode());
-		newAddress.setState(address.getState());
-		newAddress.setStreet(address.getStreet());
-		
-		Address updatedAddress = addressRepository.save(newAddress);
+    private final AddressRepository addressRepository;
+    private final BankRepository bankRepository;
 
-		
-		ResponseStructure<Address> responseStructure = new ResponseStructure<Address>();
-		responseStructure.setStatusCode(HttpStatus.OK.value());
-		responseStructure.setMessage("Address updated Successfully");
-		responseStructure.setData(updatedAddress);
-		
-		return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-		
-		}
-	
-	   public ResponseEntity<ResponseStructure<Address>> findAddressByBankId(Integer id){
-       Optional<Bank> optional = bankRepository.findById(id);
-		
-		    if(optional.isEmpty()) {
-			   throw new IdNotFoundException("Id Not Found");
-		    }
-		    Bank bank = optional.get();
-		    if (bank.getAddress() == null) {
-		        throw new NoRecordAvailableException("Address Not Found");
-		    }
+    @Transactional(readOnly = true)
+    public BankDtos.AddressResponse getAddress(Integer addressId) {
+        Address address = requireAddress(addressId);
+        return BankMapper.toAddressResponse(address);
+    }
 
-		    Address address = bank.getAddress();
-			     
-			  ResponseStructure<Address> responseStructure = new ResponseStructure<Address>();
-			  responseStructure.setStatusCode(HttpStatus.OK.value());
-				responseStructure.setMessage("Address Found Successfully");
-				responseStructure.setData(address);
-				
-				return ResponseEntity.ok(responseStructure);    
-				
-	        }
-	   
-	   public ResponseEntity<ResponseStructure<List<Address>>> findByCity(String city){
-		   List <Address> optional = addressRepository.findByCity(city);
-		   
-		   if(optional.isEmpty()) {
-			   throw new CityNotFoundException("City Not Found");
-		    }
-		   
-		   ResponseStructure<List<Address>> responseStructure = new ResponseStructure<>();
-		   responseStructure.setStatusCode(HttpStatus.OK.value());
-		   responseStructure.setMessage("Adresses Found Successfully");
-		   responseStructure.setData(optional);
-		   
-		   return ResponseEntity.ok(responseStructure);
-		   
-	   }
-	   
-	   public ResponseEntity<ResponseStructure<List<Address>>> findByCityAndStreet(String city, String street){
-		  
-		   List<Address> optional = addressRepository.findByCityAndStreet(city, street);
-		   if(optional.isEmpty()) {
-			   throw new CityNotFoundException("City or Street Not Found");
-		    }
-		
-		   ResponseStructure<List<Address>> responseStructure = new ResponseStructure<>();
-		   responseStructure.setStatusCode(HttpStatus.OK.value());
-		   responseStructure.setMessage("Adresses Found Successfully");
-		   responseStructure.setData(optional);
-		   
-		   return ResponseEntity.ok(responseStructure);  
-	   }
-	   
-	   public ResponseEntity<ResponseStructure<List<Address>>> findByPincode(String pincode){
-		   List <Address> optional = addressRepository.findByPincode(pincode);
-		   
-		   if(optional.isEmpty()) {
-			   throw new CityNotFoundException("Pincode Not Found");
-		    }
-		   
-		   ResponseStructure<List<Address>> responseStructure = new ResponseStructure<>();
-		   responseStructure.setStatusCode(HttpStatus.OK.value());
-		   responseStructure.setMessage("Adress Found Successfully");
-		   responseStructure.setData(optional);
-		   
-		   return ResponseEntity.ok(responseStructure);
-		   
-	   }
+    @Transactional(readOnly = true)
+    public BankDtos.AddressResponse getBankAddress(Integer bankId) {
+        Bank bank = bankRepository.findById(bankId)
+                .orElseThrow(() -> new NotFoundException("Bank", bankId));
+        if (bank.getAddress() == null) {
+            throw new NotFoundException("Address for bank " + bankId);
+        }
+        return BankMapper.toAddressResponse(bank.getAddress());
+    }
+
+    @Transactional(readOnly = true)
+    public List<BankDtos.AddressResponse> findByCity(String city) {
+        List<Address> addresses = addressRepository.findByCityIgnoreCase(city.trim());
+        if (addresses.isEmpty()) {
+            throw new NotFoundException("No addresses found in " + city);
+        }
+        return addresses.stream().map(BankMapper::toAddressResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<BankDtos.AddressResponse> findByCityAndStreet(String city, String street) {
+        List<Address> addresses = addressRepository.findByCityIgnoreCaseAndStreetIgnoreCase(city.trim(), street.trim());
+        if (addresses.isEmpty()) {
+            throw new NotFoundException("No addresses found for the given city and street");
+        }
+        return addresses.stream().map(BankMapper::toAddressResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<BankDtos.AddressResponse> findByPincode(String pincode) {
+        List<Address> addresses = addressRepository.findByPincode(pincode.trim());
+        if (addresses.isEmpty()) {
+            throw new NotFoundException("No addresses found for pincode " + pincode);
+        }
+        return addresses.stream().map(BankMapper::toAddressResponse).toList();
+    }
+
+    @Transactional
+    public BankDtos.AddressResponse updateAddress(Integer addressId, BankDtos.AddressRequest request) {
+        Address address = requireAddress(addressId);
+        address.setStreet(request.street().trim());
+        address.setCity(request.city().trim());
+        address.setState(request.state().trim());
+        address.setPincode(request.pincode().trim());
+        return BankMapper.toAddressResponse(addressRepository.save(address));
+    }
+
+    private Address requireAddress(Integer addressId) {
+        return addressRepository.findById(addressId)
+                .orElseThrow(() -> new NotFoundException("Address", addressId));
+    }
 }

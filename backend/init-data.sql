@@ -1,0 +1,4 @@
+-- Optional seed data hook for the PostgreSQL Docker entrypoint.
+-- Flyway owns the schema (see src/main/resources/db/migration), so keep this file
+-- limited to idempotent data inserts. Demo branches and the bootstrap administrator
+-- are created by the application on startup.

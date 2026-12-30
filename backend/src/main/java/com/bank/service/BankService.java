@@ -1,223 +1,166 @@
 package com.bank.service;
 
-
 import java.util.List;
-import java.util.Optional;
+import java.util.Locale;
 
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.bank.dto.BankDtos;
+import com.bank.dto.PageResponse;
+import com.bank.entity.Address;
 import com.bank.entity.Bank;
-import com.bank.exception.IdNotFoundException;
-import com.bank.exception.NoRecordAvailableException;
-import com.bank.exception.RecordAlreadyExistException;
-import com.bank.exception.RuleValidationException;
+import com.bank.exception.BusinessRuleException;
+import com.bank.exception.ConflictException;
+import com.bank.exception.NotFoundException;
+import com.bank.mapper.BankMapper;
+import com.bank.repository.AccountRepository;
 import com.bank.repository.BankRepository;
-import com.bank.util.ResponseStructure;
+
+import lombok.RequiredArgsConstructor;
 
 @Service
+@RequiredArgsConstructor
 public class BankService {
 
-	private final BankRepository bankRepository;
+    private final BankRepository bankRepository;
+    private final AccountRepository accountRepository;
 
-	public BankService(BankRepository bankRepository) {
-		this.bankRepository = bankRepository;
-	}
-	
-	   //1) create bank
-	   public ResponseEntity<ResponseStructure<Bank>> saveBank(Bank bank){
-		
-		Optional<Bank> ifscBank = bankRepository.findByIfscCode(bank.getIfscCode());
-	    if (ifscBank.isPresent()) {
-	        throw new RecordAlreadyExistException("Bank with IFSC already exists.");
-	    }
+    @Transactional(readOnly = true)
+    public List<BankDtos.BankResponse> listActiveBanks() {
+        return bankRepository.findByActiveTrueOrderByBankNameAsc().stream()
+                .map(BankMapper::toResponse)
+                .toList();
+    }
 
-	    Optional<Bank> contactBank = bankRepository.findByContactNumber(bank.getContactNumber());
-	    if (contactBank.isPresent() ) {
-	        throw new RecordAlreadyExistException("Bank with Contact Number already exists.");
-	    }
-	    
-	    if (bank.getContactNumber() == null || bank.getContactNumber().length() != 10) {
-	        throw new RuleValidationException("Contact Number must be exactly 10 digits.");
-	    }
-		
-		
-	    if (bank.getAddress() == null) {
-	        throw new RuleValidationException("Address is mandatory");
-	    }
+    @Transactional(readOnly = true)
+    public PageResponse<BankDtos.BankResponse> listActiveBanks(Pageable pageable) {
+        Page<Bank> page = bankRepository.findByActiveTrue(pageable);
+        return PageResponse.from(page, BankMapper::toResponse);
+    }
 
-	    if (bank.getAddress().getPincode() == null || bank.getAddress().getPincode().length() != 6) {
-	        throw new RuleValidationException("Pincode must be exactly 6 digits.");
-	    }
-	    
-	    if (bank.getAddress().getPincode() == null|| bank.getAddress().getPincode().length() != 6) {
-	        throw new RuleValidationException("Pincode must be exactly 6 digits.");
-	    }
+    @Transactional(readOnly = true)
+    public BankDtos.BankResponse getBank(Integer bankId) {
+        return BankMapper.toResponse(requireBank(bankId));
+    }
 
+    @Transactional(readOnly = true)
+    public BankDtos.BankResponse getBankByIfsc(String ifscCode) {
+        Bank bank = bankRepository.findByIfscCodeIgnoreCase(ifscCode.trim())
+                .orElseThrow(() -> new NotFoundException("Bank not found for IFSC " + ifscCode));
+        return BankMapper.toResponse(bank);
+    }
 
-	   Bank savedBank = bankRepository.save(bank);
-	   
-	   ResponseStructure<Bank> responseStructure = new ResponseStructure<>();
-	   responseStructure.setStatusCode(HttpStatus.CREATED.value());
-	   responseStructure.setMessage("Bank Created Successfully");
-	   responseStructure.setData(savedBank);
-	   
-	   return new ResponseEntity<>(responseStructure, HttpStatus.CREATED);
-	   	
-	  }
-     
-	         //2) get all bank
-	         public ResponseEntity<ResponseStructure<List<Bank>>> getAllBank(){
-		     List<Bank> banks=bankRepository.findAll();
-		
-		     if(banks.isEmpty()) {
-			    throw new NoRecordAvailableException("No Record");		
-		     }		     
-		     ResponseStructure<List<Bank>> responseStructure = new ResponseStructure<>();
-		     responseStructure.setStatusCode(HttpStatus.OK.value());
-		     responseStructure.setMessage("Get All Bank");
-		     responseStructure.setData(banks);
-		     
-		     return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-	         }
-	
-	
-              //3) find by id
-              public ResponseEntity<ResponseStructure<Bank>> getBankById(Integer bankId){
-		      Optional<Bank> bank=bankRepository.findById(bankId);
-		   
-		      if(bank.isEmpty()) {
-			     throw new IdNotFoundException("Id Not Found");
-		      }
-		     
-		     ResponseStructure<Bank> responseStructure = new ResponseStructure<>();
-		     responseStructure.setStatusCode(HttpStatus.OK.value());
-		     responseStructure.setMessage("Bank found successful");
-		     responseStructure.setData(bank.get());
-		     
-		     return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-	         }
-            
-            
-        	    //4) Delete Bank
-                public ResponseEntity<ResponseStructure<Bank>> deleteBank(Integer bankId){
-            	
-            	Optional<Bank> optional = bankRepository.findById(bankId);
-            	
-            	if(optional.isEmpty()) {
-            		throw new IdNotFoundException("Bank Id Does Not Exist");
-            	}
-            	
-            	Bank bank = optional.get();
-            	 
-            	if (!bank.getAccounts().isEmpty()) {
-            	    throw new RuleValidationException("Bank cannot be deleted because it has active accounts");
-            	}
-            	 
-                bankRepository.deleteById(bankId);
-                 
-    	        ResponseStructure<Bank> responseStructure = new ResponseStructure<>();
-    		    responseStructure.setStatusCode(HttpStatus.OK.value());
-    		    responseStructure.setMessage("Bank Delete successful");
-    		    responseStructure.setData(bank);
-    		
-    		    return new ResponseEntity<>(responseStructure,HttpStatus.OK);  
-               }
-                
+    @Transactional(readOnly = true)
+    public BankDtos.BankResponse getBankByContactNumber(String contactNumber) {
+        Bank bank = bankRepository.findByContactNumber(contactNumber.trim())
+                .orElseThrow(() -> new NotFoundException("Bank not found for contact number " + contactNumber));
+        return BankMapper.toResponse(bank);
+    }
 
-                   //5) Get by Pagination and Sorting
-                   public ResponseEntity<ResponseStructure<Page<Bank>>> getBankByPaginationAndSorting(int pn,int ps,String field) {
+    @Transactional(readOnly = true)
+    public List<BankDtos.BankResponse> getBanksByCity(String city) {
+        List<Bank> banks = bankRepository.findByAddressCityIgnoreCase(city.trim());
+        if (banks.isEmpty()) {
+            throw new NotFoundException("No bank branches found in " + city);
+        }
+        return banks.stream().map(BankMapper::toResponse).toList();
+    }
 
-                    Pageable pageable = PageRequest.of(pn, ps, Sort.by(field));
-                    Page<Bank> page = bankRepository.findAll(pageable);
+    @Transactional
+    public BankDtos.BankResponse createBank(BankDtos.CreateBankRequest request) {
+        String ifsc = request.ifscCode().trim().toUpperCase(Locale.ROOT);
+        String contactNumber = request.contactNumber().trim();
 
-                    if (page.isEmpty()) {
-                        throw new NoRecordAvailableException("No Banks Found");
-                    }
+        if (bankRepository.existsByIfscCodeIgnoreCase(ifsc)) {
+            throw new ConflictException("A bank branch with this IFSC code already exists");
+        }
+        if (bankRepository.existsByContactNumber(contactNumber)) {
+            throw new ConflictException("A bank branch with this contact number already exists");
+        }
 
-                    ResponseStructure<Page<Bank>> responseStructure = new ResponseStructure<>();
-                    responseStructure.setStatusCode(HttpStatus.OK.value());
-                    responseStructure.setMessage("Banks Found Successfully");
-                    responseStructure.setData(page);
+        Bank bank = new Bank();
+        bank.setBankName(request.bankName().trim());
+        bank.setIfscCode(ifsc);
+        bank.setBranchName(request.branchName().trim());
+        bank.setContactNumber(contactNumber);
+        bank.setEmail(trimToNull(request.email()));
+        bank.setActive(true);
+        bank.setAddress(toAddress(request.address()));
 
-                    return new ResponseEntity<>(responseStructure, HttpStatus.OK);
-                   }
+        return BankMapper.toResponse(bankRepository.save(bank));
+    }
 
-            
-                 //6)get by ifsccode
-                 public ResponseEntity<ResponseStructure<Bank>> getBankByIfscCode(String ifscCode){
-        		
-     		     Optional<Bank> bank=bankRepository.findByIfscCode(ifscCode);
-     		   
-     		     if(bank.isEmpty()) {
-     			     throw new IdNotFoundException("ifscCode  Not Found");
-     		     }
+    @Transactional
+    public BankDtos.BankResponse updateBank(Integer bankId, BankDtos.UpdateBankRequest request) {
+        Bank bank = requireBank(bankId);
 
-     		     ResponseStructure<Bank> responseStructure = new ResponseStructure<>();
-     		     responseStructure.setStatusCode(HttpStatus.OK.value());
-     		     responseStructure.setMessage("Bank found successfully");
-     		     responseStructure.setData(bank.get());
-     		     
-     		     return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-     	         }
-            
-            
-                 //7) Get Bank By AddressId
-                 public ResponseEntity<ResponseStructure<Bank>> getBankByAddressId(Integer id){
-        		
-      		     Optional<Bank> bank=bankRepository.findByAddressAddressId(id);
-      		   
-      		     if(bank.isEmpty()) {
-      			     throw new IdNotFoundException("AddressId does Not Found");
-      		     }
+        if (request.contactNumber() != null) {
+            String contactNumber = request.contactNumber().trim();
+            bankRepository.findByContactNumber(contactNumber)
+                    .filter(existing -> !existing.getBankId().equals(bankId))
+                    .ifPresent(existing -> {
+                        throw new ConflictException("A bank branch with this contact number already exists");
+                    });
+            bank.setContactNumber(contactNumber);
+        }
+        if (request.bankName() != null) {
+            bank.setBankName(request.bankName().trim());
+        }
+        if (request.branchName() != null) {
+            bank.setBranchName(request.branchName().trim());
+        }
+        if (request.email() != null) {
+            bank.setEmail(trimToNull(request.email()));
+        }
+        if (request.active() != null) {
+            bank.setActive(request.active());
+        }
+        if (request.address() != null) {
+            applyAddress(bank.getAddress(), request.address());
+        }
 
-      		     ResponseStructure<Bank> responseStructure = new ResponseStructure<>();
-      		     responseStructure.setStatusCode(HttpStatus.OK.value());
-      		     responseStructure.setMessage("Bank found successful");
-      		     responseStructure.setData(bank.get());
-      		     
-      		     return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-      	        }
-            
-                //8) Get Bank By City
-                public ResponseEntity<ResponseStructure<List<Bank>>> getBankByCity(String city){
-        		
-       		    List<Bank> banks=bankRepository.findByAddressCity(city);
-       		    
-       		    if(banks.isEmpty()) {
-       			    throw new NoRecordAvailableException("No Banks Found In This City");
-       		    }
-       		  
-       		     ResponseStructure<List<Bank>> responseStructure = new ResponseStructure<>();
-       		     responseStructure.setStatusCode(HttpStatus.OK.value());
-       		     responseStructure.setMessage("Bank found successful");
-       		     responseStructure.setData(banks);
-       		     
-       		     return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-       	        }
-            
-                     //9) get Bank By ContactNumber
-                     public ResponseEntity<ResponseStructure<Bank>> getBankByContactNumber(String contactNumber){
-        		     Optional<Bank> bank=bankRepository.findByContactNumber(contactNumber);
-        		   
-        		     if(bank.isEmpty()) {
-        			      throw new NoRecordAvailableException("No Bank Found With This Contact Number");
-        		     }
-        		     ResponseStructure<Bank> responseStructure = new ResponseStructure<>();
-        		     responseStructure.setStatusCode(HttpStatus.OK.value());
-        		     responseStructure.setMessage("Bank found successfully");
-        		     responseStructure.setData(bank.get());
-        		     
-        		     return new ResponseEntity<>(responseStructure,HttpStatus.OK);
-        	         }        
-   }
-           
-	
-	
-	
+        return BankMapper.toResponse(bankRepository.save(bank));
+    }
 
+    @Transactional
+    public void deleteBank(Integer bankId) {
+        Bank bank = requireBank(bankId);
+        if (accountRepository.existsByBankBankId(bankId)) {
+            throw new BusinessRuleException(
+                    "BANK_HAS_ACCOUNTS",
+                    "Bank cannot be deleted while it has linked accounts"
+            );
+        }
+        bankRepository.delete(bank);
+    }
 
+    @Transactional(readOnly = true)
+    public Bank requireBank(Integer bankId) {
+        return bankRepository.findById(bankId)
+                .orElseThrow(() -> new NotFoundException("Bank", bankId));
+    }
+
+    private Address toAddress(BankDtos.AddressRequest request) {
+        Address address = new Address();
+        applyAddress(address, request);
+        return address;
+    }
+
+    private void applyAddress(Address address, BankDtos.AddressRequest request) {
+        address.setStreet(request.street().trim());
+        address.setCity(request.city().trim());
+        address.setState(request.state().trim());
+        address.setPincode(request.pincode().trim());
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+}

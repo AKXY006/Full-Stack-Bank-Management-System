@@ -1,0 +1,14 @@
+target/
+.git/
+.github/
+.settings/
+.classpath
+.project
+*.iml
+.idea/
+*.log
+docker-compose.yml
+.dockerignore
+Dockerfile
+HELP.md
+README.md

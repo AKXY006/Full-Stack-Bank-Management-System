@@ -1,9 +1,10 @@
 package com.bank.exception;
 
-public class MinimumBalanceException extends RuntimeException{
-	
-	public MinimumBalanceException(String message) {
-		super(message);
-	}
+import org.springframework.http.HttpStatus;
 
+public class MinimumBalanceException extends ApiException {
+
+    public MinimumBalanceException(String message) {
+        super(HttpStatus.UNPROCESSABLE_ENTITY, "MINIMUM_BALANCE", message);
+    }
 }
